@@ -13,7 +13,8 @@ OrchardAI.LOOKAHEAD = 3.5         -- m, how far ahead the steering looks
 OrchardAI.STEER_GAIN = 2.2
 OrchardAI.STEER_SIGN = -1         -- flip with vaSteerSign if the machine steers the wrong way
 OrchardAI.SEARCH_RADIUS = 80      -- m, vine rows searched around the machine
-OrchardAI.FULL_LEVEL = 0.97       -- stop when the tank is this full
+OrchardAI.FULL_LEVEL = 1.0        -- pause only when the harvest tank is full
+OrchardAI.UNLOAD_IDLE_TIME = 1000 -- ms without fill-level changes before resuming
 OrchardAI.APPROACH = 10           -- m before the first row where the drive from the farm ends
 OrchardAI.OBSTACLE_DISTANCE = 8   -- m in front of the machine checked for vehicles
 OrchardAI.OBSTACLE_TIMEOUT = 20000 -- ms waiting for an obstacle before giving up
@@ -551,20 +552,138 @@ function OrchardAI:setSpeed(kmh)
     -- speed is held by the AI throttle (see update)
 end
 
--- only the harvest tank counts (not fuel, DEF or air)
-function OrchardAI:isFull()
+function OrchardAI:refreshVehicleActionEvents(vehicle)
+    for _, v in ipairs(allVehicles(vehicle)) do
+        if v.requestActionEventUpdate ~= nil then v:requestActionEventUpdate() end
+    end
+end
+
+function OrchardAI:getHarvestFillLevel()
+    local fullestLevel = nil
     for _, v in ipairs(allVehicles(self.vehicle)) do
         local combine = v.spec_combine
         local spec = v.spec_fillUnit
-        if combine ~= nil and combine.fillUnitIndex ~= nil and spec ~= nil and spec.fillUnits ~= nil then
+        if combine ~= nil and combine.fillUnitIndex ~= nil and spec ~= nil and spec.fillUnits ~= nil
+            and v.getFillUnitFillLevel ~= nil then
             local unit = spec.fillUnits[combine.fillUnitIndex]
-            if unit ~= nil and unit.capacity ~= nil and unit.capacity > 0
-                and v:getFillUnitFillLevel(combine.fillUnitIndex) / unit.capacity >= self.FULL_LEVEL then
+            if unit ~= nil and unit.capacity ~= nil and unit.capacity > 0 then
+                local level = v:getFillUnitFillLevel(combine.fillUnitIndex) / unit.capacity
+                if fullestLevel == nil or level > fullestLevel then
+                    fullestLevel = level
+                end
+            end
+        end
+    end
+    return fullestLevel
+end
+
+-- only the harvest tank counts (not fuel, DEF or air)
+function OrchardAI:isFull()
+    local fillLevel = self:getHarvestFillLevel()
+    return fillLevel ~= nil and fillLevel >= self.FULL_LEVEL
+end
+
+function OrchardAI:clearPlayerDriveInputs(vehicle)
+    if vehicle.setAccelerationPedalInput ~= nil then vehicle:setAccelerationPedalInput(0) end
+    if vehicle.setSteeringInput ~= nil then vehicle:setSteeringInput(0) end
+    if vehicle.setCruiseControlState ~= nil and Drivable ~= nil
+        and Drivable.CRUISECONTROL_STATE_OFF ~= nil then
+        vehicle:setCruiseControlState(Drivable.CRUISECONTROL_STATE_OFF)
+    end
+
+    local spec = vehicle.spec_drivable
+    if spec ~= nil then
+        spec.axisForward, spec.axisForwardSend = 0, 0
+        spec.axisSide, spec.axisSideSend, spec.axisSideLast = 0, 0, 0
+        if spec.lastInputValues ~= nil then
+            spec.lastInputValues.axisAccelerate = 0
+            spec.lastInputValues.axisSteer = 0
+        end
+    end
+end
+
+function OrchardAI:extendUnloadingPipes()
+    for _, v in ipairs(allVehicles(self.vehicle)) do
+        local spec = v.spec_pipe
+        if spec ~= nil and spec.numStates ~= nil and spec.targetState ~= nil
+            and spec.targetState < spec.numStates
+            and v.getIsPipeStateChangeAllowed ~= nil and v:getIsPipeStateChangeAllowed(spec.numStates)
+            and v.setPipeState ~= nil then
+            v:setPipeState(spec.numStates)
+        end
+    end
+end
+
+function OrchardAI:isUnloading()
+    if Dischargeable == nil or Dischargeable.DISCHARGE_STATE_OFF == nil then return nil end
+    local hasDischargeState = false
+    for _, v in ipairs(allVehicles(self.vehicle)) do
+        local spec = v.spec_dischargeable
+        if spec ~= nil and spec.currentDischargeState ~= nil then
+            hasDischargeState = true
+            if spec.currentDischargeState ~= Dischargeable.DISCHARGE_STATE_OFF then
                 return true
             end
         end
     end
-    return false
+    if hasDischargeState then return false end
+    return nil
+end
+
+function OrchardAI:beginUnloadWait(fillLevel)
+    self.waitingForUnload = true
+    self.unloadStarted = false
+    self.lastUnloadFillLevel = fillLevel
+    self.unloadIdleTimer = 0
+    self:setWorking(false)
+    self:clearPlayerDriveInputs(self.vehicle)
+    self:extendUnloadingPipes()
+    notify(g_i18n:getText("oa_full"))
+end
+
+function OrchardAI:updateUnloadWait(dt)
+    local fillLevel = self:getHarvestFillLevel()
+    if fillLevel ~= nil and self.lastUnloadFillLevel ~= nil then
+        local unloading = self:isUnloading()
+        if fillLevel <= 0.001 then
+            self.waitingForUnload = false
+        elseif not self.unloadStarted then
+            if unloading ~= false and fillLevel < self.lastUnloadFillLevel - 0.00001 then
+                self.unloadStarted = true
+                self.lastUnloadFillLevel = fillLevel
+                self.unloadIdleTimer = 0
+            end
+        elseif unloading == true then
+            self.lastUnloadFillLevel = fillLevel
+            self.unloadIdleTimer = 0
+        elseif unloading == false then
+            self.waitingForUnload = false
+        elseif fillLevel < self.lastUnloadFillLevel - 0.00001 then
+            self.lastUnloadFillLevel = fillLevel
+            self.unloadIdleTimer = 0
+        elseif fillLevel > self.lastUnloadFillLevel + 0.00001 then
+            self.lastUnloadFillLevel = fillLevel
+            self.unloadIdleTimer = 0
+        else
+            self.unloadIdleTimer = self.unloadIdleTimer + dt
+            if self.unloadIdleTimer >= self.UNLOAD_IDLE_TIME then
+                self.waitingForUnload = false
+            end
+        end
+    end
+
+    if not self.waitingForUnload then
+        self.unloadStarted = false
+        self.lastUnloadFillLevel = nil
+        self.unloadIdleTimer = 0
+        notify(g_i18n:getText("oa_unloadDone"))
+        return
+    end
+
+    self.axisForward = 0
+    self.axisSide = 0
+    self.handbrake = true
+    self:clearPlayerDriveInputs(self.vehicle)
 end
 
 function OrchardAI:start(vehicleArg)
@@ -590,7 +709,10 @@ function OrchardAI:start(vehicleArg)
     self.index = 1
     self.working = nil
     self.reverseTimer, self.stuckTimer, self.waitTimer, self.tries, self.waitNotified = nil, 0, 0, 0, false
+    self.waitingForUnload, self.unloadStarted = false, false
+    self.lastUnloadFillLevel, self.unloadIdleTimer = nil, 0
     self.helperShown = false
+    self:refreshVehicleActionEvents(vehicle)
 
     if vehicle.getIsMotorStarted ~= nil and not vehicle:getIsMotorStarted() and vehicle.startMotor ~= nil then
         vehicle:startMotor()
@@ -605,9 +727,19 @@ function OrchardAI:stop(textKey)
     Logging.info("[OrchardAI] stopped: %s", tostring(textKey or "by player"))
     self:hideHelper()
     self:setWorking(false)
-    self.axisForward, self.axisSide = 0, 0
+    for _, implement in ipairs(allVehicles(v)) do
+        if implement.spec_combine ~= nil and implement.getIsTurnedOn ~= nil
+            and implement.setIsTurnedOn ~= nil and implement:getIsTurnedOn() then
+            implement:setIsTurnedOn(false)
+        end
+    end
+    self:clearPlayerDriveInputs(v)
+    self.axisForward, self.axisSide, self.handbrake = 0, 0, false
+    self.waitingForUnload, self.unloadStarted = false, false
+    self.lastUnloadFillLevel, self.unloadIdleTimer = nil, 0
     self.vehicle = nil
     self.path = nil
+    self:refreshVehicleActionEvents(v)
     notify(g_i18n:getText(textKey or "oa_stopped"))
 end
 
@@ -626,6 +758,9 @@ function OrchardAI.updateVehiclePhysics(vehicle, superFunc, axisForward, axisSid
         if not self.loggedInput then
             self.loggedInput = true
             Logging.info("[OrchardAI] driving through updateVehiclePhysics")
+        end
+        if self.waitingForUnload then
+            return superFunc(vehicle, 0, 0, true, dt)
         end
         return superFunc(vehicle, self.axisForward or 0, self.axisSide or 0, self.handbrake == true, dt)
     end
@@ -781,6 +916,21 @@ function OrchardAI:update(dt)
     if v == nil or self.path == nil then return end
     if v.rootNode == nil or not entityExists(v.rootNode) then
         self.vehicle, self.path = nil, nil
+        return
+    end
+
+    if self.waitingForUnload then
+        self:updateUnloadWait(dt)
+        if self.waitingForUnload then
+            self:driveWithoutDriver(v, dt)
+            return
+        end
+    end
+
+    if self:isFull() then
+        self:beginUnloadWait(self:getHarvestFillLevel())
+        self.axisForward, self.axisSide, self.handbrake = 0, 0, true
+        self:driveWithoutDriver(v, dt)
         return
     end
 
@@ -956,11 +1106,6 @@ function OrchardAI:update(dt)
         end
     end
 
-    if self:isFull() then
-        self:stop("oa_full")
-        return
-    end
-
     self:driveWithoutDriver(v, dt)
 end
 
@@ -1016,12 +1161,13 @@ end
 function OrchardAI:driveWithoutDriver(v, dt)
     local entered = v.getIsEntered ~= nil and v:getIsEntered()
     if v.raiseActive ~= nil then v:raiseActive() end
+    self:keepWorking(dt)
     if entered then
         self.helperShown = false          -- the player sits in the cab, the game shows the player
-        return
+        if not self.waitingForUnload then return end
+    else
+        self:showHelper(v)
     end
-    self:showHelper(v)
-    self:keepWorking(dt)
     if v.getIsMotorStarted ~= nil and not v:getIsMotorStarted() and v.startMotor ~= nil then
         v:startMotor()
     end
@@ -1169,20 +1315,27 @@ addConsoleCommand("vaSteerSign", "Flip steering direction", "consoleSteerSign", 
 
 -- ---------------------------------------------------------------- hooks and input
 
--- without a driver the game centres the steering of vehicles that are not helper-driven.
--- While Orchard AI drives with nobody in the cab, the machine counts as helper-driven.
+local function aiControlsVehicle(vehicle)
+    local ai = OrchardAI.vehicle
+    if ai == nil or OrchardAI.path == nil then return false end
+    if vehicle == ai then return true end
+    local root = vehicle.rootVehicle or (vehicle.getRootVehicle ~= nil and vehicle:getRootVehicle()) or nil
+    return root == ai
+end
+OrchardAI.aiControlsVehicle = aiControlsVehicle
+
 local function aiDrivesAlone(vehicle)
     local ai = OrchardAI.vehicle
-    return ai ~= nil and vehicle == ai and OrchardAI.path ~= nil
-        and not (vehicle.getIsEntered ~= nil and vehicle:getIsEntered())
+    return aiControlsVehicle(vehicle)
+        and not (ai.getIsEntered ~= nil and ai:getIsEntered())
 end
 OrchardAI.aiDrivesAlone = aiDrivesAlone
 
-for _, className in ipairs({ "AIJobVehicle", "AIVehicle", "AIDrivable" }) do
+for _, className in ipairs({ "Vehicle", "Drivable", "AIJobVehicle", "AIVehicle", "AIDrivable" }) do
     local class = _G[className]
     if type(class) == "table" and class.getIsAIActive ~= nil then
         class.getIsAIActive = Utils.overwrittenFunction(class.getIsAIActive, function(vehicle, superFunc, ...)
-            if aiDrivesAlone(vehicle) then return true end
+            if aiControlsVehicle(vehicle) then return true end
             return superFunc(vehicle, ...)
         end)
         Logging.info("[OrchardAI] %s.getIsAIActive hooked", className)
@@ -1191,11 +1344,15 @@ end
 
 -- the game switches machines off when the driver leaves: not while Orchard AI works
 local function isOrchardWorking(vehicle)
-    local ai = OrchardAI.vehicle
-    if ai == nil then return false end
-    if vehicle == ai then return true end
-    local root = vehicle.rootVehicle or (vehicle.getRootVehicle ~= nil and vehicle:getRootVehicle()) or nil
-    return root == ai
+    return aiControlsVehicle(vehicle)
+end
+
+if TurnOnVehicle ~= nil and TurnOnVehicle.getCanToggleTurnedOn ~= nil then
+    TurnOnVehicle.getCanToggleTurnedOn = Utils.overwrittenFunction(TurnOnVehicle.getCanToggleTurnedOn,
+        function(vehicle, superFunc, ...)
+            if isOrchardWorking(vehicle) then return false end
+            return superFunc(vehicle, ...)
+        end)
 end
 
 if TurnOnVehicle ~= nil then
@@ -1239,8 +1396,10 @@ local function isOrchardMachine(root)
 end
 OrchardAI.isOrchardMachine = isOrchardMachine
 
+OrchardAI.allowedActionCallbacks = {}
+
 local function hookHelperKey(class, className, name)
-    class[name] = Utils.overwrittenFunction(class[name], function(vehicle, superFunc, ...)
+    local wrapped = Utils.overwrittenFunction(class[name], function(vehicle, superFunc, ...)
         -- one key press can reach this handler several times: react only once
         local now = g_time or 0
         if OrchardAI.lastKeyTime ~= nil and now - OrchardAI.lastKeyTime < 600
@@ -1271,6 +1430,8 @@ local function hookHelperKey(class, className, name)
         end
         return superFunc(vehicle, ...)
     end)
+    class[name] = wrapped
+    OrchardAI.allowedActionCallbacks[wrapped] = true
     Logging.info("[OrchardAI] helper key hooked: %s.%s", className, name)
 end
 
@@ -1299,6 +1460,27 @@ for _, className in ipairs({ "AIJobVehicle", "AIVehicle", "AIFieldWorker", "AIDr
 end
 if hookedCount == 0 then
     Logging.warning("[OrchardAI] helper key (H) could not be hooked, use Alt + V")
+end
+
+if Vehicle ~= nil and Vehicle.addActionEvent ~= nil then
+    Vehicle.addActionEvent = Utils.overwrittenFunction(Vehicle.addActionEvent,
+        function(vehicle, superFunc, actionEvents, inputAction, target, callback, ...)
+            local keepAction = inputAction == InputAction.ENTER
+                or inputAction == InputAction.ORCHARD_AI
+                or target == OrchardAI
+                or OrchardAI.allowedActionCallbacks[callback] == true
+            if not aiControlsVehicle(vehicle) or keepAction then
+                return superFunc(vehicle, actionEvents, inputAction, target, callback, ...)
+            end
+
+            local guardedCallback = function(actionTarget, ...)
+                if aiControlsVehicle(vehicle) then return end
+                return callback(actionTarget, ...)
+            end
+            return superFunc(vehicle, actionEvents, inputAction, target, guardedCallback, ...)
+        end)
+else
+    Logging.warning("[OrchardAI] Vehicle.addActionEvent not found, player action lockout unavailable")
 end
 
 local function registerAll(register)

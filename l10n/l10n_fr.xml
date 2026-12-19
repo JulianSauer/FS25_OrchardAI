@@ -7,7 +7,8 @@
         <text name="oa_started" text="IA vergers démarrée : %d rangs"/>
         <text name="oa_stopped" text="IA vergers arrêtée"/>
         <text name="oa_done" text="IA vergers : tous les rangs sont faits"/>
-        <text name="oa_full" text="IA vergers : trémie pleine, arrêt"/>
+        <text name="oa_full" text="IA vergers : trémie pleine, attente du déchargement"/>
+        <text name="oa_unloadDone" text="IA vergers : déchargement terminé, reprise"/>
         <text name="oa_row" text="IA vergers : rang %d sur %d"/>
         <text name="oa_obstacle" text="IA vergers : %s gêne le passage, attente"/>
         <text name="oa_blocked" text="IA vergers : bloquée, arrêt"/>
