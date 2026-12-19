@@ -6,7 +6,7 @@ OrchardAI = {}
 OrchardAI.WORK_SPEED = 10          -- km/h in the rows
 OrchardAI.TURN_SPEED = 7          -- km/h on the headland
 OrchardAI.TURN_RADIUS = 4.0       -- m, smallest turn the machine can drive
-OrchardAI.HEADLAND = 7.0          -- m driven past the row end before turning (also the straight run into the next row)
+OrchardAI.HEADLAND = 4.0          -- m driven past the row end before turning (also the straight run into the next row)
 OrchardAI.ENTRY_SPEED = 4         -- km/h while lining up with the next row
 OrchardAI.DEFAULT_SPACING = 2.8   -- m between rows, used when rows are taught by hand
 OrchardAI.LOOKAHEAD = 3.5         -- m, how far ahead the steering looks
@@ -93,7 +93,7 @@ local function fruitName(index)
     return ft ~= nil and ft.name or nil
 end
 
--- collects fruit type indices from the spec tables of an object (fields named fruitType / fruitTypes / fruitTypeIndex)
+-- collects fruit type indices from the spec tables of an object
 local function collectFruits(object, out)
     for key, spec in pairs(object) do
         if type(key) == "string" and string.sub(key, 1, 5) == "spec_" and type(spec) == "table" then
@@ -103,7 +103,7 @@ local function collectFruits(object, out)
                     if lk == "fruittype" or lk == "fruittypeindex" then
                         if type(v) == "number" then out[v] = true
                         elseif type(v) == "table" and type(v.index) == "number" then out[v.index] = true end
-                    elseif lk == "fruittypes" and type(v) == "table" then
+                    elseif (lk == "fruittypes" or lk == "fruittypeindices") and type(v) == "table" then
                         for a, b in pairs(v) do
                             if type(b) == "number" then out[b] = true
                             elseif type(a) == "number" and b == true then out[a] = true
@@ -163,6 +163,203 @@ function OrchardAI:plantationAllowed(placeable)
     local crop = self:plantationCrop(placeable)
     if crop == nil then return true end
     return allowed[crop] == true
+end
+
+local function clipRowsToFarmland(rows, farmlandId, referenceX, referenceZ)
+    local farmlandManager = g_farmlandManager
+    if farmlandId == nil or farmlandManager == nil or farmlandManager.getFarmlandIdAtWorldPosition == nil then
+        return nil
+    end
+
+    local clippedRows = {}
+    local sampleStep = 0.25
+    local edgeInset = 0.5
+    for _, row in ipairs(rows) do
+        local rowX, rowZ = row.bx - row.ax, row.bz - row.az
+        local rowLength = len2(rowX, rowZ)
+        if rowLength > edgeInset * 2 then
+            local ux, uz = rowX / rowLength, rowZ / rowLength
+            local intervals = {}
+            local intervalStart, intervalEnd
+            local sampleCount = math.ceil(rowLength / sampleStep)
+
+            local function finishInterval()
+                if intervalStart ~= nil then
+                    table.insert(intervals, { start = intervalStart, finish = intervalEnd })
+                    intervalStart, intervalEnd = nil, nil
+                end
+            end
+
+            for i = 0, sampleCount do
+                local distance = math.min(rowLength, i * sampleStep)
+                local x, z = row.ax + ux * distance, row.az + uz * distance
+                if farmlandManager:getFarmlandIdAtWorldPosition(x, z) == farmlandId then
+                    if intervalStart == nil then intervalStart = distance end
+                    intervalEnd = distance
+                else
+                    finishInterval()
+                end
+            end
+            finishInterval()
+
+            local referenceDistance = clamp(
+                (referenceX - row.ax) * ux + (referenceZ - row.az) * uz, 0, rowLength)
+            local bestInterval, bestDistance = nil, math.huge
+            for _, interval in ipairs(intervals) do
+                local distance = math.max(interval.start - referenceDistance,
+                    referenceDistance - interval.finish, 0)
+                if distance < bestDistance then
+                    bestInterval, bestDistance = interval, distance
+                end
+            end
+
+            if bestInterval ~= nil and bestInterval.finish - bestInterval.start > edgeInset * 2 then
+                local startDistance = bestInterval.start + edgeInset
+                local endDistance = bestInterval.finish - edgeInset
+                table.insert(clippedRows, {
+                    ax = row.ax + ux * startDistance,
+                    az = row.az + uz * startDistance,
+                    bx = row.ax + ux * endDistance,
+                    bz = row.az + uz * endDistance,
+                    off = row.off,
+                })
+            end
+        end
+    end
+
+    return clippedRows
+end
+
+local function fruitSampleArea(row, distance, sampleWidth)
+    local rowX, rowZ = row.bx - row.ax, row.bz - row.az
+    local rowLength = len2(rowX, rowZ)
+    local ux, uz = rowX / rowLength, rowZ / rowLength
+    local px, pz = -uz, ux
+    local halfLength, halfWidth = 1, sampleWidth * 0.5
+    local cx, cz = row.ax + ux * distance, row.az + uz * distance
+    return cx - ux * halfLength - px * halfWidth,
+        cz - uz * halfLength - pz * halfWidth,
+        cx + ux * halfLength - px * halfWidth,
+        cz + uz * halfLength - pz * halfWidth,
+        cx - ux * halfLength + px * halfWidth,
+        cz - uz * halfLength + pz * halfWidth
+end
+
+local function findFruitTypeFromDensity(rows, spacing)
+    if g_fruitTypeManager == nil or g_fruitTypeManager.getFruitTypes == nil
+        or FSDensityMapUtil == nil or FSDensityMapUtil.getFruitArea == nil then
+        return nil, nil
+    end
+
+    local candidateRows = {}
+    for _, row in ipairs(rows) do
+        if len2(row.bx - row.ax, row.bz - row.az) > 2 then
+            table.insert(candidateRows, row)
+        end
+    end
+    local rowCount = math.min(9, #candidateRows)
+    if rowCount == 0 then return nil, nil end
+    local sampleWidth = math.max(0.6, math.min(1.2, spacing * 0.4))
+    local sampleFractions = { 0.15, 0.325, 0.5, 0.675, 0.85 }
+    local bestType, bestHits, bestValue = nil, 0, 0
+
+    for _, fruitType in pairs(g_fruitTypeManager:getFruitTypes()) do
+        local name = type(fruitType.name) == "string" and string.upper(fruitType.name) or nil
+        if type(fruitType.index) == "number" and name ~= nil
+            and name ~= "GRASS" and name ~= "MEADOW" then
+            local hits, totalValue = 0, 0
+            for sampleRow = 1, rowCount do
+                local rowIndex = math.floor((sampleRow - 0.5) * #candidateRows / rowCount) + 1
+                local row = candidateRows[rowIndex]
+                local rowLength = len2(row.bx - row.ax, row.bz - row.az)
+                for _, fraction in ipairs(sampleFractions) do
+                    local c1x, c1z, c2x, c2z, c3x, c3z =
+                        fruitSampleArea(row, rowLength * fraction, sampleWidth)
+                    local value = FSDensityMapUtil.getFruitArea(fruitType.index,
+                        c1x, c1z, c2x, c2z, c3x, c3z, true, true)
+                    if type(value) == "number" and value > 10 then
+                        hits = hits + 1
+                        totalValue = totalValue + value
+                    end
+                end
+            end
+            if hits > bestHits or (hits == bestHits and totalValue > bestValue) then
+                bestType, bestHits, bestValue = fruitType, hits, totalValue
+            end
+        end
+    end
+
+    if bestHits > 0 then return bestType.index, bestType.name end
+    return nil, nil
+end
+
+local function trimRowsToFruit(rows, fruitTypeIndex, spacing)
+    if fruitTypeIndex == nil or FSDensityMapUtil == nil or FSDensityMapUtil.getFruitArea == nil then
+        return 0, false, 0, 0, 0
+    end
+
+    local sampleLength = 2
+    local sampleWidth = math.max(0.6, math.min(1.2, spacing * 0.4))
+    local sampleStep = 1
+    local trimmedCount = 0
+    local sampleCountTotal, positiveSamples, maxFruitValue = 0, 0, 0
+
+    for _, row in ipairs(rows) do
+        local rowX, rowZ = row.bx - row.ax, row.bz - row.az
+        local rowLength = len2(rowX, rowZ)
+        if rowLength > sampleLength then
+            local ux, uz = rowX / rowLength, rowZ / rowLength
+            local px, pz = -uz, ux
+            local intervals = {}
+            local intervalStart, intervalEnd, missed = nil, nil, 0
+            local sampleCount = math.ceil(rowLength / sampleStep)
+
+            local function finishInterval()
+                if intervalStart ~= nil then
+                    table.insert(intervals, {
+                        start = math.max(0, intervalStart - sampleLength * 0.5),
+                        finish = math.min(rowLength, intervalEnd + sampleLength * 0.5),
+                    })
+                    intervalStart, intervalEnd, missed = nil, nil, 0
+                end
+            end
+
+            for i = 0, sampleCount do
+                local distance = math.min(rowLength, i * sampleStep)
+                local c1x, c1z, c2x, c2z, c3x, c3z =
+                    fruitSampleArea(row, distance, sampleWidth)
+                local fruitValue = FSDensityMapUtil.getFruitArea(fruitTypeIndex,
+                    c1x, c1z, c2x, c2z, c3x, c3z, true, true)
+
+                if type(fruitValue) == "number" then
+                    sampleCountTotal = sampleCountTotal + 1
+                    maxFruitValue = math.max(maxFruitValue, fruitValue)
+                end
+                if type(fruitValue) == "number" and fruitValue > 10 then
+                    positiveSamples = positiveSamples + 1
+                    if intervalStart == nil then intervalStart = distance end
+                    intervalEnd = distance
+                    missed = 0
+                elseif intervalStart ~= nil then
+                    missed = missed + 1
+                    if missed >= 2 then finishInterval() end
+                end
+            end
+            finishInterval()
+
+            if #intervals > 0 then
+                local firstInterval = intervals[1]
+                local lastInterval = intervals[#intervals]
+                row.ax = row.ax + ux * firstInterval.start
+                row.az = row.az + uz * firstInterval.start
+                row.bx = row.ax + ux * (lastInterval.finish - firstInterval.start)
+                row.bz = row.az + uz * (lastInterval.finish - firstInterval.start)
+                trimmedCount = trimmedCount + 1
+            end
+        end
+    end
+
+    return trimmedCount, true, sampleCountTotal, positiveSamples, maxFruitValue
 end
 
 -- returns list of rows { ax, az, bx, bz } (centre lines) or nil
@@ -262,8 +459,11 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
             if math.abs(r.off - off) < 1.0 then row = r break end
         end
         if row == nil then
-            table.insert(rows, { off = off, tmin = tmin, tmax = tmax })
+            table.insert(rows, { off = off, offSum = off, offCount = 1, tmin = tmin, tmax = tmax })
         else
+            row.offSum = row.offSum + off
+            row.offCount = row.offCount + 1
+            row.off = row.offSum / row.offCount
             row.tmin = math.min(row.tmin, tmin)
             row.tmax = math.max(row.tmax, tmax)
         end
@@ -275,16 +475,83 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
         table.insert(out, {
             ax = px * r.off + dx * r.tmin, az = pz * r.off + dz * r.tmin,
             bx = px * r.off + dx * r.tmax, bz = pz * r.off + dz * r.tmax,
+            off = r.off,
         })
     end
-    local gaps = {}
-    for i = 2, #rows do
-        local g = rows[i].off - rows[i - 1].off
-        if g > 1.0 then table.insert(gaps, g) end
+    local cropName = self:plantationCrop(nearest.placeable)
+    local fruitType = cropName ~= nil and g_fruitTypeManager ~= nil
+        and g_fruitTypeManager.getFruitTypeByName ~= nil
+        and g_fruitTypeManager:getFruitTypeByName(cropName) or nil
+    if fruitType == nil and self.allowedCrops ~= nil and g_fruitTypeManager ~= nil
+        and g_fruitTypeManager.getFruitTypeByName ~= nil then
+        local onlyAllowedCrop
+        for name in pairs(self.allowedCrops) do
+            if onlyAllowedCrop ~= nil then
+                onlyAllowedCrop = nil
+                break
+            end
+            onlyAllowedCrop = name
+        end
+        if onlyAllowedCrop ~= nil then
+            cropName = onlyAllowedCrop
+            fruitType = g_fruitTypeManager:getFruitTypeByName(onlyAllowedCrop)
+        end
     end
-    table.sort(gaps)
-    self.spacing = gaps[math.max(1, math.floor(#gaps / 2 + 0.5))] or self.DEFAULT_SPACING
-    Logging.info("[OrchardAI] %d vine segments merged into %d rows, spacing %.2f m", #segments, #out, self.spacing)
+    local fruitTypeIndex = fruitType ~= nil and fruitType.index or nil
+    local farmlandManager = g_farmlandManager
+    local referenceFarmlandId = farmlandManager ~= nil
+        and farmlandManager.getFarmlandIdAtWorldPosition ~= nil
+        and farmlandManager:getFarmlandIdAtWorldPosition(vx, vz) or nil
+    local rawRowCount = #out
+    out = clipRowsToFarmland(out, referenceFarmlandId, vx, vz)
+    if out == nil then
+        Logging.warning("[OrchardAI] farmland under the harvester could not be determined; refusing unbounded row endpoints")
+        return nil
+    end
+    if #out == 0 then
+        Logging.warning("[OrchardAI] no vine rows fall inside farmland %s", tostring(referenceFarmlandId))
+        return nil
+    end
+    Logging.info("[OrchardAI] retained %d of %d row lines inside farmland %s",
+        #out, rawRowCount, tostring(referenceFarmlandId))
+
+    local offsets = {}
+    for _, row in ipairs(out) do
+        table.insert(offsets, ((row.ax + row.bx) * 0.5) * px + ((row.az + row.bz) * 0.5) * pz)
+    end
+    table.sort(offsets)
+    local rowGaps = {}
+    for i = 2, #offsets do
+        local gap = offsets[i] - offsets[i - 1]
+        if gap > 1 then table.insert(rowGaps, gap) end
+    end
+    table.sort(rowGaps)
+    -- The detected lines alternate between planted rows and the gaps between them.
+    local medianGap = rowGaps[math.max(1, math.floor(#rowGaps / 2 + 0.5))]
+    self.spacing = medianGap ~= nil and medianGap * 2 or self.DEFAULT_SPACING
+
+    if fruitTypeIndex == nil then
+        fruitTypeIndex, cropName = findFruitTypeFromDensity(out, self.spacing)
+        if fruitTypeIndex ~= nil then
+            Logging.info("[OrchardAI] inferred plantation crop %s (index %s) from density",
+                tostring(cropName), tostring(fruitTypeIndex))
+        end
+    end
+    local refinedRows, fruitScanAvailable, sampleCount, positiveSamples, maxFruitValue =
+        trimRowsToFruit(out, fruitTypeIndex, self.spacing)
+    if not fruitScanAvailable then
+        Logging.warning("[OrchardAI] fruit-density data unavailable for %s; keeping farmland-clipped endpoints",
+            tostring(cropName))
+    elseif refinedRows < #out then
+        Logging.warning("[OrchardAI] fruit density refined %d of %d row endpoints; remaining rows keep farmland-clipped endpoints",
+            refinedRows, #out)
+    end
+    Logging.info("[OrchardAI] fruit-density scan for %s (index %s): %d/%d samples above 10, maximum %.2f; refined %d/%d rows",
+        tostring(cropName), tostring(fruitTypeIndex), positiveSamples, sampleCount, maxFruitValue, refinedRows, #out)
+    notify(string.format(g_i18n:getText("oa_fruitScan"), tostring(cropName or "?"),
+        tostring(fruitTypeIndex or "?"), positiveSamples, sampleCount, maxFruitValue, refinedRows, #out))
+    Logging.info("[OrchardAI] %d vine segments merged into %d rows, spacing %.2f m; fruit data refined %d row endpoints on farmland %s",
+        #segments, #out, self.spacing, refinedRows, tostring(referenceFarmlandId))
     return out
 end
 
@@ -306,7 +573,11 @@ function OrchardAI:rowsFromTeach()
     local rows = {}
     for i = 0, count - 1 do
         local o = i * spacing * sign
-        table.insert(rows, { ax = t.A.x + px * o, az = t.A.z + pz * o, bx = t.B.x + px * o, bz = t.B.z + pz * o })
+        table.insert(rows, {
+            ax = t.A.x + px * o, az = t.A.z + pz * o,
+            bx = t.B.x + px * o, bz = t.B.z + pz * o,
+            off = o,
+        })
     end
     self.spacing = spacing
     local trimmed = self:trimRowsToVines(rows, dx, dz, px, pz)
@@ -374,7 +645,7 @@ local function addTurn(path, ex, ez, dx, dz, nx, nz, radius, headland, row, dire
     local lx, lz = (p2x - cx) / half, (p2z - cz) / half      -- sideways, towards the next row
 
     if half >= radius or direct then
-        -- next row far enough away (or the other way round is blocked): a plain U-turn straight towards it
+        -- Use a direct half-turn instead of looping around a bulb when rows are close.
         for i = 1, 11 do
             local a = math.pi * i / 12
             table.insert(path, {
@@ -410,34 +681,40 @@ local function addTurn(path, ex, ez, dx, dz, nx, nz, radius, headland, row, dire
     end
 end
 
--- order of the rows: every second row going out, then the rows left out on the way back
-local function rowOrder(n, first)
-    local dir = (n - first) >= (first - 1) and 1 or -1
-    local order, used = {}, {}
-    local i = first
-    while i >= 1 and i <= n do
-        table.insert(order, i); used[i] = true
-        i = i + 2 * dir
+-- Pick one-way rows by physical offset, not candidate-list position. This
+-- tolerates missing or extra detected lines without selecting a half-row.
+local function rowOrder(rows, first, spacing)
+    local n = #rows
+    local function offset(i)
+        return rows[i].off or (i - 1) * spacing
     end
-    local last = order[#order]
-    local back = last + dir
-    if back < 1 or back > n or used[back] then back = last - dir end
-    i = back
-    while i >= 1 and i <= n do
-        if not used[i] then table.insert(order, i); used[i] = true end
-        i = i - 2 * dir
-    end
-    -- anything still left (rows behind the starting row): nearest first
-    local current = order[#order]
-    while true do
-        local best, bestD = nil, math.huge
-        for k = 1, n do
-            if not used[k] and math.abs(k - current) < bestD then best, bestD = k, math.abs(k - current) end
+
+    local firstOffset = offset(first)
+    local leftDistance = math.abs(firstOffset - offset(1))
+    local rightDistance = math.abs(offset(n) - firstOffset)
+    local dir = rightDistance >= leftDistance and 1 or -1
+    local order, used = { first }, { [first] = true }
+    local targetSpacing = spacing * 2
+    local tolerance = spacing * 0.35
+
+    for pass = 1, n do
+        local targetOffset = firstOffset + dir * targetSpacing * pass
+        local best, bestDistance = nil, math.huge
+        for i = 1, n do
+            local rowOffset = offset(i)
+            if not used[i] and (rowOffset - firstOffset) * dir > 0 then
+                local distance = math.abs(rowOffset - targetOffset)
+                if distance < bestDistance then
+                    best, bestDistance = i, distance
+                end
+            end
         end
-        if best == nil then break end
-        table.insert(order, best); used[best] = true
-        current = best
+        if best ~= nil and bestDistance <= tolerance then
+            table.insert(order, best)
+            used[best] = true
+        end
     end
+
     return order
 end
 
@@ -465,14 +742,20 @@ function OrchardAI:buildPath(vehicle, rows)
         end
     end
     self.startSkip = startT
-    self.plan = { rows = rows, order = rowOrder(n, first), startAtA = startAtA, spacing = spacing }
+    self.plan = {
+        rows = rows,
+        order = rowOrder(rows, first, spacing),
+        startAtA = startAtA,
+        spacing = spacing,
+    }
     self.turnVariant = {}
     return self:generatePath()
 end
 
 -- turn shapes tried one after another when a turn is blocked: { extra radius, extra headland }
 OrchardAI.TURN_VARIANTS = {
-    { 0, 0 },      -- normal
+    { 0, 0, true }, -- short U-turn before trying the wider bulb turn
+    { 0, 0 },      -- bulb turn with the configured radius
     { 0, 3 },      -- further out on the headland
     { 2, 0 },      -- wider circle
     { 2, 4 },      -- wider and further out
@@ -501,7 +784,10 @@ function OrchardAI:generatePath()
         for i = 0, steps do
             local t = i / steps
             if t * len >= skipLen or i == steps then
-                table.insert(path, { x = sx + (ex - sx) * t, z = sz + (ez - sz) * t, work = true, row = count })
+                table.insert(path, {
+                    x = sx + (ex - sx) * t, z = sz + (ez - sz) * t,
+                    work = true, row = count,
+                })
             end
         end
 
@@ -526,7 +812,8 @@ function OrchardAI:generatePath()
         end
     end
     self.rowsTotal = count
-    Logging.info("[OrchardAI] path: %d rows, %d points, row spacing %.2f m, every second row out and the others on the way back", count, #path, plan.spacing)
+    Logging.info("[OrchardAI] one-way path: candidate lines %s, %d points, spacing %.2f m",
+        table.concat(order, ","), #path, plan.spacing)
     return path
 end
 
@@ -693,6 +980,7 @@ function OrchardAI:start(vehicleArg)
         warn(g_i18n:getText("oa_needVehicle"))
         return
     end
+    self.plan = nil
     local rows = self:rowsFromVineSystem(vehicle)
     if rows == nil or #rows == 0 then
         if self.allowedCrops ~= nil then
@@ -941,10 +1229,9 @@ function OrchardAI:update(dt)
     while self.index < #self.path do
         local p = self.path[self.index]
         local lx, _, lz = worldToLocal(node, p.x, getTerrainHeightAtWorldPos(g_terrainNode, p.x, 0, p.z), p.z)
-        -- reached, or just passed close by. Points far behind are NOT skipped: in a turn
-        -- and on the next row the route runs behind the machine.
+        -- Planned turn points only advance when close; a turn can loop behind the machine.
         local d = len2(p.x - x, p.z - z)
-        if d < 1.5 or (lz < 0 and d < 4) then
+        if d < 1.5 or (p.turn == nil and lz < 0 and d < 4) then
             self.index = self.index + 1
         else
             break
@@ -955,16 +1242,33 @@ function OrchardAI:update(dt)
         return
     end
 
-    -- look ahead point along the path
+    -- Look ahead by distance along the route so close parts of a turn do not get shortcut.
     local target = self.path[self.index]
+    local targetInTurn = false
+    local remaining = self.LOOKAHEAD
+    local previousX, previousZ = x, z
     for i = self.index, #self.path do
         local p = self.path[i]
+        if p.turn ~= nil then targetInTurn = true end
+        local distance = len2(p.x - previousX, p.z - previousZ)
+        if distance >= remaining and distance > 0 then
+            local f = remaining / distance
+            target = {
+                x = previousX + (p.x - previousX) * f,
+                z = previousZ + (p.z - previousZ) * f,
+            }
+            break
+        end
+        remaining = remaining - distance
+        previousX, previousZ = p.x, p.z
         target = p
-        if len2(p.x - x, p.z - z) >= self.LOOKAHEAD then break end
     end
     local ty = getTerrainHeightAtWorldPos(g_terrainNode, target.x, 0, target.z)
     local lx, _, lz = worldToLocal(node, target.x, ty, target.z)
-    if lz < -1 and self.reverseTimer == nil then
+    local nextPoint = self.path[self.index + 1]
+    local approachingTurn = targetInTurn or self.path[self.index].turn ~= nil
+        or (nextPoint ~= nil and nextPoint.turn ~= nil)
+    if lz < -1 and self.reverseTimer == nil and not approachingTurn then
         -- lost the route (target behind us): continue from the closest point in front
         local best, bestD = nil, math.huge
         for i = self.index, math.min(#self.path, self.index + 80) do
@@ -1239,15 +1543,29 @@ function OrchardAI:driveWithoutDriver(v, dt)
 end
 
 function OrchardAI:draw()
-    if self.path == nil or drawDebugLine == nil then return end
-    local from = math.max(1, self.index - 1)
-    for i = from, math.min(#self.path - 1, self.index + 40) do
-        local a, b = self.path[i], self.path[i + 1]
-        local ay = getTerrainHeightAtWorldPos(g_terrainNode, a.x, 0, a.z) + 0.3
-        local by = getTerrainHeightAtWorldPos(g_terrainNode, b.x, 0, b.z) + 0.3
-        local r, g = 1, 0.6
-        if a.work then r, g = 0.2, 1 end
-        drawDebugLine(a.x, ay, a.z, r, g, 0.1, b.x, by, b.z, r, g, 0.1)
+    if drawDebugLine == nil then return end
+    if self.path ~= nil then
+        for i = 1, #self.path - 1 do
+            local a, b = self.path[i], self.path[i + 1]
+            local ay = getTerrainHeightAtWorldPos(g_terrainNode, a.x, 0, a.z) + 0.3
+            local by = getTerrainHeightAtWorldPos(g_terrainNode, b.x, 0, b.z) + 0.3
+            local r, g = 1, 0.6
+            if a.work then r, g = 0.2, 1 end
+            drawDebugLine(a.x, ay, a.z, r, g, 0.1, b.x, by, b.z, r, g, 0.1)
+        end
+    end
+    if self.plan ~= nil and self.plan.rows ~= nil then
+        local function drawEndpointMarker(x, z)
+            local y = getTerrainHeightAtWorldPos(g_terrainNode, x, 0, z) + 0.65
+            local size = 0.45
+            drawDebugLine(x - size, y, z, 0, 0.2, 1, x + size, y, z, 0, 0.2, 1)
+            drawDebugLine(x, y, z - size, 0, 0.2, 1, x, y, z + size, 0, 0.2, 1)
+        end
+        for _, rowIndex in ipairs(self.plan.order) do
+            local row = self.plan.rows[rowIndex]
+            drawEndpointMarker(row.ax, row.az)
+            drawEndpointMarker(row.bx, row.bz)
+        end
     end
 end
 

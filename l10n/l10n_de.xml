@@ -19,5 +19,6 @@
         <text name="oa_travelFail" text="Plantagen KI: der Helfer konnte nicht zur Plantage fahren"/>
         <text name="oa_noPlantation" text="Plantagen KI: du hast keine Wein-, Oliven- oder Kaffeeplantage"/>
         <text name="oa_wrongCrop" text="Plantagen KI: keine passende Plantage für diese Maschine in der Nähe (sie erntet: %s)"/>
+        <text name="oa_fruitScan" text="Plantagen-KI Fruchtscan: %s (%s), %d/%d Proben &gt;10, max. %.1f; %d/%d Reihen gekürzt"/>
     </texts>
 </l10n>

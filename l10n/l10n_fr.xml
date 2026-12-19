@@ -19,5 +19,6 @@
         <text name="oa_travelFail" text="IA vergers : l'assistant n'a pas pu rejoindre la plantation"/>
         <text name="oa_noPlantation" text="IA vergers : vous n'avez aucune plantation de vigne, d'olivier ou de café"/>
         <text name="oa_wrongCrop" text="IA vergers : aucune plantation adaptée à cette machine à proximité (elle récolte : %s)"/>
+        <text name="oa_fruitScan" text="Analyse des cultures : %s (%s), %d/%d mesures &gt;10, max. %.1f ; %d/%d rangs réduits"/>
     </texts>
 </l10n>

@@ -19,5 +19,6 @@
         <text name="oa_travelFail" text="Orchard AI: the helper could not drive to the plantation"/>
         <text name="oa_noPlantation" text="Orchard AI: you have no vine, olive or coffee plantation"/>
         <text name="oa_wrongCrop" text="Orchard AI: no plantation for this machine nearby (it harvests: %s)"/>
+        <text name="oa_fruitScan" text="Orchard AI crop scan: %s (%s) %d/%d samples &gt;10, max %.1f; trimmed %d/%d rows"/>
     </texts>
 </l10n>
