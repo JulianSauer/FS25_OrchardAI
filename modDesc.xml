@@ -11,10 +11,10 @@
         <en><![CDATA[Orchard AI Driver drives your machine through vineyards, olive groves and coffee rows on its own, row by row, with turns at the headland. The base game helper cannot work in these crops, this mod can.
 
 HOW IT WORKS
-1. Sit in your grape harvester, olive harvester, coffee harvester, pruner or sprayer, near the rows.
-2. Press H (the normal helper key) or Alt + V. The mod finds the plantation by itself: first and last row, the length of every row and the distance between rows. Then it plans a route and starts driving.
+1. Sit in your grape harvester, olive harvester, coffee harvester, pruner or sprayer, standing on a planted row.
+2. Press H (the normal helper key) or Alt + V. The mod finds the plantation by itself: the planted rows, the length of every row and the distance between rows. Then it plans a route and starts driving.
 3. In the rows the machine is lowered and turned on, on the headland it is lifted.
-4. It stops on its own when the tank is full or when all rows are done.
+4. When the harvest tank is full it stops, waits until it is unloaded and carries on. It stops on its own when all rows are done.
 
 FROM THE FARM
 Press H far away from your plantation (at the farm, for example): the helper drives the machine to your nearest plantation by itself, lines up with the first row and starts working.
@@ -25,7 +25,7 @@ CONTROLS
 - H or Alt + V: start / stop
 - Console: vaSpeed 10 7, vaRadius 4, vaSteerSign
 
-Every second row on the way out, the rows in between on the way back. If the turn is blocked, it backs up and tries another way.
+It works every second row in one direction, because the turn radius is too large for neighbouring rows, and ends before the first row with nothing left to harvest. If a turn is blocked, it backs up and tries another way. In-game messages tell you when it started, stopped, is done or blocked, and when the tank is 80 % full and full.
 You can leave the cab: a farmer takes your seat and the machine keeps working.
 
 Multiplayer supported.
@@ -33,10 +33,10 @@ Languages: English, German, French.]]></en>
         <de><![CDATA[Der Plantagen KI Fahrer fährt deine Maschine selbstständig durch Weinberge, Olivenhaine und Kaffeereihen, Reihe für Reihe, mit Wendemanövern am Vorgewende. Der Helfer des Grundspiels kann in diesen Kulturen nicht arbeiten, dieser Mod schon.
 
 SO FUNKTIONIERT ES
-1. Setz dich in deinen Traubenvollernter, Olivenernter, Kaffeeernter, Rebschneider oder Sprüher, nahe an die Reihen.
-2. Drücke H (die normale Helfer Taste) oder Alt + V. Der Mod erkennt die Plantage selbst: erste und letzte Reihe, die Länge jeder Reihe und den Reihenabstand. Dann plant er eine Route und fährt los.
+1. Setz dich in deinen Traubenvollernter, Olivenernter, Kaffeeernter, Rebschneider oder Sprüher, auf einer bepflanzten Reihe.
+2. Drücke H (die normale Helfer Taste) oder Alt + V. Der Mod erkennt die Plantage selbst: die bepflanzten Reihen, die Länge jeder Reihe und den Reihenabstand. Dann plant er eine Route und fährt los.
 3. In den Reihen wird die Maschine abgesenkt und eingeschaltet, am Vorgewende angehoben.
-4. Er hält von selbst an, wenn der Tank voll ist oder alle Reihen fertig sind.
+4. Ist der Erntetank voll, hält er an, wartet auf das Entladen und fährt dann weiter. Er hält von selbst an, wenn alle Reihen fertig sind.
 
 VOM HOF AUS
 Drücke H weit weg von deiner Plantage (zum Beispiel auf dem Hof): der Helfer fährt die Maschine selbst zu deiner nächsten Plantage, richtet sich an der ersten Reihe aus und beginnt mit der Arbeit.
@@ -47,7 +47,7 @@ STEUERUNG
 - H oder Alt + V: Start / Stopp
 - Konsole: vaSpeed 10 7, vaRadius 4, vaSteerSign
 
-Auf dem Hinweg jede zweite Reihe, auf dem Rückweg die Reihen dazwischen. Ist das Wenden blockiert, setzt er zurück und versucht einen anderen Weg.
+Er arbeitet jede zweite Reihe in eine Richtung, weil der Wendekreis für benachbarte Reihen zu groß ist, und endet vor der ersten Reihe, in der nichts mehr zu ernten ist. Ist das Wenden blockiert, setzt er zurück und versucht einen anderen Weg. Meldungen im Spiel zeigen, wann er gestartet, gestoppt, fertig oder blockiert ist und wann der Tank zu 80 % gefüllt und voll ist.
 Du kannst aussteigen: ein Landwirt übernimmt deinen Platz und die Maschine arbeitet weiter.
 
 Mehrspieler unterstützt.
@@ -55,10 +55,10 @@ Sprachen: Englisch, Deutsch, Französisch.]]></de>
         <fr><![CDATA[Pilote IA pour vergers conduit votre machine seule dans les vignes, les oliveraies et les rangs de café, rang par rang, avec les demi-tours en bout de champ. L'assistant du jeu de base ne peut pas travailler dans ces cultures, ce mod le peut.
 
 FONCTIONNEMENT
-1. Installez-vous dans votre machine à vendanger, récolteuse d'olives, récolteuse de café, tailleuse ou pulvérisateur, près des rangs.
-2. Appuyez sur H (la touche habituelle de l'assistant) ou Alt + V. Le mod reconnaît la plantation tout seul : premier et dernier rang, longueur de chaque rang et écartement. Puis il prépare un trajet et démarre.
+1. Installez-vous dans votre machine à vendanger, récolteuse d'olives, récolteuse de café, tailleuse ou pulvérisateur, sur un rang planté.
+2. Appuyez sur H (la touche habituelle de l'assistant) ou Alt + V. Le mod reconnaît la plantation tout seul : les rangs plantés, la longueur de chaque rang et l'écartement. Puis il prépare un trajet et démarre.
 3. Dans les rangs, la machine est abaissée et mise en marche, en bout de champ elle est relevée.
-4. Il s'arrête tout seul quand la trémie est pleine ou quand tous les rangs sont faits.
+4. Quand la trémie est pleine, il s'arrête, attend le déchargement puis reprend. Il s'arrête tout seul quand tous les rangs sont faits.
 
 DEPUIS LA FERME
 Appuyez sur H loin de votre plantation (à la ferme, par exemple) : l'assistant conduit la machine jusqu'à votre plantation la plus proche, s'aligne sur le premier rang et commence le travail.
@@ -69,7 +69,7 @@ COMMANDES
 - H ou Alt + V : démarrer / arrêter
 - Console : vaSpeed 10 7, vaRadius 4, vaSteerSign
 
-Un rang sur deux à l'aller, les rangs restants au retour. Si le demi-tour est bloqué, la machine recule et essaie un autre chemin.
+Il travaille un rang sur deux dans une seule direction, car le rayon de braquage est trop grand pour des rangs voisins, et s'arrête avant le premier rang où il n'y a plus rien à récolter. Si un demi-tour est bloqué, la machine recule et essaie un autre chemin. Des messages en jeu indiquent le démarrage, l'arrêt, la fin ou le blocage, ainsi que la trémie à 80 % et pleine.
 Vous pouvez quitter la cabine : un agriculteur prend votre place et la machine continue de travailler.
 
 Multijoueur pris en charge.
