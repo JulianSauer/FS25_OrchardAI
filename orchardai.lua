@@ -14,6 +14,7 @@ OrchardAI.STEER_GAIN = 2.2
 OrchardAI.STEER_SIGN = -1         -- flip with vaSteerSign if the machine steers the wrong way
 OrchardAI.SEARCH_RADIUS = 80      -- m, vine rows searched around the machine
 OrchardAI.FULL_LEVEL = 1.0        -- pause only when the harvest tank is full
+OrchardAI.WARN_LEVEL = 0.8        -- tank level that triggers the "nearly full" message
 OrchardAI.UNLOAD_IDLE_TIME = 1000 -- ms without fill-level changes before resuming
 OrchardAI.APPROACH = 10           -- m before the first row where the drive from the farm ends
 OrchardAI.OBSTACLE_DISTANCE = 8   -- m in front of the machine checked for vehicles
@@ -50,6 +51,22 @@ end
 
 local function warn(text)
     g_currentMission:addIngameNotification(FSBaseMission.INGAME_NOTIFICATION_CRITICAL, text)
+end
+
+-- number shown in the messages: the farmland at the position, else the field
+local function fieldLabel(x, z)
+    if g_farmlandManager ~= nil and g_farmlandManager.getFarmlandIdAtWorldPosition ~= nil then
+        local id = g_farmlandManager:getFarmlandIdAtWorldPosition(x, z)
+        if id ~= nil then return tostring(id) end
+    end
+    if g_fieldManager ~= nil and g_fieldManager.getFieldAtWorldPosition ~= nil then
+        local field = g_fieldManager:getFieldAtWorldPosition(x, z)
+        if field ~= nil then
+            local id = field.fieldId or (field.getId ~= nil and field:getId())
+            if id ~= nil then return tostring(id) end
+        end
+    end
+    return "?"
 end
 
 local function getControlledVehicle()
@@ -140,7 +157,6 @@ function OrchardAI:machineCrops(vehicle)
         for n in pairs(names) do table.insert(list, n) end
     end
     table.sort(list)
-    Logging.info("[OrchardAI] %s harvests: %s", vehicle:getName(), #list > 0 and table.concat(list, ", ") or "unknown (all plantations allowed)")
     return #list > 0 and names or nil
 end
 
@@ -152,7 +168,6 @@ function OrchardAI:plantationCrop(placeable)
     local name = nil
     for index in pairs(found) do name = fruitName(index) or name end
     placeable.oaCrop = name or false
-    Logging.info("[OrchardAI] plantation %s grows %s", placeable.getName ~= nil and placeable:getName() or "?", tostring(name))
     return name
 end
 
@@ -405,7 +420,6 @@ local function keepPlantedRows(rows, fruitTypeIndex, spacing, machineOffset)
                 table.insert(innerScores, scores[i])
             end
         end
-        Logging.info("[OrchardAI] %d of %d lines lie outside the area with fruit and are ignored", #rows - #innerRows, #rows)
         anchor = anchor - first + 1
         rows, scores = innerRows, innerScores
         if #rows < 3 then return rows, false end
@@ -453,14 +467,11 @@ local function keepPlantedRows(rows, fruitTypeIndex, spacing, machineOffset)
         if bestForSlot[k] == nil then missing = missing + 1 end
     end
 
-    local result, description = {}, {}
+    local result = {}
     for i, row in ipairs(rows) do
         row.score, row.planted = scores[i], planted[i] == true
         if row.planted then table.insert(result, row) end
-        table.insert(description, string.format("%.2f:%.0f%s", row.off, scores[i], row.planted and "*" or ""))
     end
-    Logging.info("[OrchardAI] row classification: grid through the line at %.2f, spacing %.2f m, %d planted rows of %d lines, %d grid positions without a line (offset:density, * = planted): %s",
-        rows[anchor].off, spacing, #result, #rows, missing, table.concat(description, " "))
     return result, true
 end
 
@@ -540,8 +551,6 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
     local dx, dz = e1x, e1z
     if useSecond then dx, dz = e2x, e2z end
     local px, pz = -dz, dx                     -- perpendicular
-    Logging.info("[OrchardAI] row direction: edge 1 -> %d lines (heading %.2f), edge 2 -> %d lines (heading %.2f), using edge %d by %s",
-        n1, d1, n2, d2, useSecond and 2 or 1, how)
 
     -- merge segments that lie on the same line into one row
     -- sorted by offset so the result does not depend on the order the game hands out the segments
@@ -617,8 +626,6 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
         Logging.warning("[OrchardAI] no vine rows fall inside farmland %s", tostring(referenceFarmlandId))
         return nil
     end
-    Logging.info("[OrchardAI] retained %d of %d row lines inside farmland %s",
-        #out, rawRowCount, tostring(referenceFarmlandId))
 
     local offsets = {}
     for _, row in ipairs(out) do
@@ -639,19 +646,12 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
 
     if fruitTypeIndex == nil then
         fruitTypeIndex, cropName = findFruitTypeFromDensity(out, self.spacing)
-        if fruitTypeIndex ~= nil then
-            Logging.info("[OrchardAI] inferred plantation crop %s (index %s) from density",
-                tostring(cropName), tostring(fruitTypeIndex))
-        end
     end
     local refinedRows, fruitScanAvailable, sampleCount, positiveSamples, maxFruitValue =
         trimRowsToFruit(out, fruitTypeIndex, self.spacing)
     if not fruitScanAvailable then
         Logging.warning("[OrchardAI] fruit-density data unavailable for %s; keeping farmland-clipped endpoints",
             tostring(cropName))
-    elseif refinedRows < #out then
-        Logging.warning("[OrchardAI] fruit density refined %d of %d row endpoints; remaining rows keep farmland-clipped endpoints",
-            refinedRows, #out)
     end
     local classified
     out, classified = keepPlantedRows(out, fruitTypeIndex, self.spacing, vx * px + vz * pz)
@@ -660,14 +660,9 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
         for i = 2, #out do table.insert(plantedGaps, out[i].off - out[i - 1].off) end
         table.sort(plantedGaps)
         self.spacing = plantedGaps[math.max(1, math.floor(#plantedGaps / 2 + 0.5))] or self.spacing
-        Logging.info("[OrchardAI] %d planted rows, spacing %.2f m", #out, self.spacing)
     end
-    Logging.info("[OrchardAI] fruit-density scan for %s (index %s): %d/%d samples above 10, maximum %.2f; refined %d/%d rows",
-        tostring(cropName), tostring(fruitTypeIndex), positiveSamples, sampleCount, maxFruitValue, refinedRows, #out)
-    notify(string.format(g_i18n:getText("oa_fruitScan"), tostring(cropName or "?"),
-        tostring(fruitTypeIndex or "?"), positiveSamples, sampleCount, maxFruitValue, refinedRows, #out))
-    Logging.info("[OrchardAI] %d vine segments merged into %d rows, spacing %.2f m; fruit data refined %d row endpoints on farmland %s",
-        #segments, #out, self.spacing, refinedRows, tostring(referenceFarmlandId))
+    Logging.info("[OrchardAI] %s: %d rows on farmland %s, spacing %.2f m",
+        tostring(cropName), #out, tostring(referenceFarmlandId), self.spacing)
     return out
 end
 
@@ -850,13 +845,6 @@ local function rowOrder(rows, first, spacing)
             break
         end
     end
-    Logging.info("[OrchardAI] row offsets: first %.2f, spacing %.2f, picked %s",
-        firstOffset, spacing, table.concat((function()
-            local t = {}
-            for _, i in ipairs(order) do t[#t + 1] = string.format("%.2f", offset(i)) end
-            return t
-        end)(), " "))
-
     return order
 end
 
@@ -954,8 +942,6 @@ function OrchardAI:generatePath()
         end
     end
     self.rowsTotal = count
-    Logging.info("[OrchardAI] one-way path: candidate lines %s, %d points, spacing %.2f m",
-        table.concat(order, ","), #path, plan.spacing)
     return path
 end
 
@@ -1067,7 +1053,7 @@ function OrchardAI:beginUnloadWait(fillLevel)
     self:setWorking(false)
     self:clearPlayerDriveInputs(self.vehicle)
     self:extendUnloadingPipes()
-    notify(g_i18n:getText("oa_full"))
+    warn(string.format(g_i18n:getText("oa_full"), self.fieldNumber))
 end
 
 function OrchardAI:updateUnloadWait(dt)
@@ -1105,7 +1091,6 @@ function OrchardAI:updateUnloadWait(dt)
         self.unloadStarted = false
         self.lastUnloadFillLevel = nil
         self.unloadIdleTimer = 0
-        notify(g_i18n:getText("oa_unloadDone"))
         return
     end
 
@@ -1135,6 +1120,9 @@ function OrchardAI:start(vehicleArg)
         return
     end
     self.vehicle = vehicle
+    local vx, _, vz = getWorldTranslation(vehicle.rootNode)
+    self.fieldNumber = fieldLabel(vx, vz)
+    self.warnedNearlyFull = false
     self.path = self:buildPath(vehicle, rows)
     self.index = 1
     self.working = nil
@@ -1148,7 +1136,7 @@ function OrchardAI:start(vehicleArg)
         vehicle:startMotor()
     end
     self:setSpeed(self.TURN_SPEED)
-    notify(string.format(g_i18n:getText("oa_started"), self.rowsTotal))
+    notify(string.format(g_i18n:getText("oa_started"), self.fieldNumber))
 end
 
 function OrchardAI:stop(textKey)
@@ -1171,7 +1159,7 @@ function OrchardAI:stop(textKey)
     self.path = nil
     self.plan = nil
     self:refreshVehicleActionEvents(v)
-    notify(g_i18n:getText(textKey or "oa_stopped"))
+    notify(string.format(g_i18n:getText(textKey or "oa_stopped"), self.fieldNumber))
 end
 
 -- ---------------------------------------------------------------- steering (virtual driver)
@@ -1186,10 +1174,6 @@ end
 function OrchardAI.updateVehiclePhysics(vehicle, superFunc, axisForward, axisSide, doHandbrake, dt)
     local self = OrchardAI
     if vehicle == self.vehicle and self.path ~= nil then
-        if not self.loggedInput then
-            self.loggedInput = true
-            Logging.info("[OrchardAI] driving through updateVehiclePhysics")
-        end
         if self.waitingForUnload then
             return superFunc(vehicle, 0, 0, true, dt)
         end
@@ -1258,10 +1242,6 @@ function OrchardAI:findPlantation(vehicle)
     end
     if best == nil and anyBest ~= nil then
         -- plantation not registered to your farm (owner check failed): use the nearest one anyway
-        if not self.loggedOwner then
-            self.loggedOwner = true
-            Logging.info("[OrchardAI] no plantation owned by farm %s found, using the nearest plantation", tostring(farmId))
-        end
         return anyBest, anyD
     end
     return best, bestD
@@ -1315,8 +1295,6 @@ function OrchardAI:startTravel(vehicle)
     end
     g_client:getServerConnection():sendEvent(AIJobStartRequestEvent.new(job, farmId))
     self.travel = { vehicle = vehicle, x = tx, z = tz, grace = 4000 }
-    notify(string.format(g_i18n:getText("oa_travel"), math.floor(bestD)))
-    Logging.info("[OrchardAI] driving to the plantation, %.0f m to the first row", bestD)
 end
 
 function OrchardAI:updateTravel(dt)
@@ -1333,7 +1311,6 @@ function OrchardAI:updateTravel(dt)
     local x, _, z = getWorldTranslation(v.rootNode)
     self.travel = nil
     if len2(x - t.x, z - t.z) < 25 then
-        Logging.info("[OrchardAI] arrived at the plantation, starting the rows")
         self:start(v)
     else
         warn(g_i18n:getText("oa_travelFail"))
@@ -1355,6 +1332,16 @@ function OrchardAI:update(dt)
         if self.waitingForUnload then
             self:driveWithoutDriver(v, dt)
             return
+        end
+    end
+
+    local fillLevel = self:getHarvestFillLevel()
+    if fillLevel ~= nil then
+        if fillLevel >= self.WARN_LEVEL and not self.warnedNearlyFull then
+            self.warnedNearlyFull = true
+            notify(string.format(g_i18n:getText("oa_nearlyFull"), self.fieldNumber))
+        elseif fillLevel < self.WARN_LEVEL - 0.05 then
+            self.warnedNearlyFull = false
         end
     end
 
@@ -1422,7 +1409,6 @@ function OrchardAI:update(dt)
             if pz > 1 and d < bestD then best, bestD = i, d end
         end
         if best ~= nil and best ~= self.index then
-            Logging.info("[OrchardAI] route point %d is behind, continuing from point %d", self.index, best)
             self.index = best
             target = self.path[math.min(#self.path, best + 1)]
             ty = getTerrainHeightAtWorldPos(g_terrainNode, target.x, 0, target.z)
@@ -1467,7 +1453,6 @@ function OrchardAI:update(dt)
         self.waitTimer = (self.waitTimer or 0) + dt
         if not self.waitNotified then
             self.waitNotified = true
-            warn(string.format(g_i18n:getText("oa_obstacle"), blocker))
             Logging.info("[OrchardAI] obstacle ahead: %s, waiting", blocker)
         end
         local t = self.path[self.index].turn
@@ -1479,7 +1464,6 @@ function OrchardAI:update(dt)
             self.reverseTimer = self.REVERSE_TIME
             self.stuckSteer = self.axisSide
             self.waitTimer = 0
-            notify(string.format(g_i18n:getText("oa_newRoute"), self.turnVariant[t], #self.TURN_VARIANTS))
             return
         end
         if self.waitTimer > self.OBSTACLE_TIMEOUT then
@@ -1513,8 +1497,6 @@ function OrchardAI:update(dt)
         self.path = self:generatePath()
         self.index = self.turnStarts[t] or self.index
         self.reverseTimer = self.REVERSE_TIME
-        Logging.info("[OrchardAI] turn %d blocked, backing up and trying turn shape %d", t, nextVariant)
-        notify(string.format(g_i18n:getText("oa_newRoute"), nextVariant, #self.TURN_VARIANTS))
         return
     end
     if self.stuckTimer > self.STUCK_TIME then
@@ -1527,20 +1509,10 @@ function OrchardAI:update(dt)
         elseif self.tries > self.MAX_TRIES then
             -- several attempts failed: skip a few points of the route
             self.index = math.min(#self.path - 1, self.index + 3)
-            notify(g_i18n:getText("oa_skip"))
-        else
-            notify(g_i18n:getText("oa_stuck"))
         end
         self.reverseTimer = self.REVERSE_TIME
         self.stuckTimer = 0
         return
-    end
-
-    self.logTimer = (self.logTimer or 0) - dt
-    if self.logTimer <= 0 then
-        self.logTimer = 3000
-        Logging.info("[OrchardAI] point %d/%d steer %.2f throttle %.2f speed %.1f km/h",
-            self.index, #self.path, self.axisSide, self.axisForward, speed)
     end
 
     -- work on / off and speed
@@ -1548,9 +1520,6 @@ function OrchardAI:update(dt)
     if current.work ~= self.working then
         self:setWorking(current.work)
         self:setSpeed(current.work and self.WORK_SPEED or self.TURN_SPEED)
-        if current.work then
-            notify(string.format(g_i18n:getText("oa_row"), current.row, self.rowsTotal))
-        end
     end
 
     self:driveWithoutDriver(v, dt)
@@ -1567,9 +1536,6 @@ function OrchardAI:showHelper(v)
         end
         v:setRandomVehicleCharacter(helper)
         self.helperVehicle = v
-        Logging.info("[OrchardAI] helper character shown in the cab")
-    else
-        Logging.info("[OrchardAI] setRandomVehicleCharacter not found, no character in the cab")
     end
 end
 
@@ -1596,10 +1562,6 @@ function OrchardAI:keepWorking(dt)
         if v.getIsTurnedOn ~= nil and v.setIsTurnedOn ~= nil and not v:getIsTurnedOn()
             and v.getCanBeTurnedOn ~= nil and v:getCanBeTurnedOn() then
             v:setIsTurnedOn(true)
-            if not self.loggedKeepOn then
-                self.loggedKeepOn = true
-                Logging.info("[OrchardAI] %s was switched off (driver left), switched on again", v:getName())
-            end
         end
     end
 end
@@ -1639,17 +1601,7 @@ function OrchardAI:driveWithoutDriver(v, dt)
         local ty = getTerrainHeightAtWorldPos(g_terrainNode, tx, 0, tz)
         local lx, _, lz = worldToLocal(dirNode, tx, ty, tz)
 
-        self.signTimer = (self.signTimer or 0) + dt
-        if self.signTimer > 1500 then
-            self.signTimer = 0
-            Logging.info("[OrchardAI] no driver: target local x %.1f z %.1f, steering angle %.2f, speed %.1f",
-                lx, lz, v.rotatedTime or 0, speedKmh(v))
-        end
         AIVehicleUtil.driveToPoint(v, dt, 1, allowed, forwards, lx, lz, speed)
-        if not self.loggedNoDriver then
-            self.loggedNoDriver = true
-            Logging.info("[OrchardAI] driving without a driver in the cab (game helper steering)")
-        end
         return
     end
 
@@ -1672,16 +1624,8 @@ function OrchardAI:driveWithoutDriver(v, dt)
         v.rotatedTime = current
         local speed = (v.lastSpeedReal or 0) * (v.movingDirection or 1)
         WheelsUtil.updateWheelsPhysics(v, dt, speed, axisForward, self.handbrake == true, true)
-        if not self.loggedNoDriver then
-            self.loggedNoDriver = true
-            Logging.info("[OrchardAI] driving without a driver in the cab (helper steering)")
-        end
     elseif v.updateVehiclePhysics ~= nil then
         v:updateVehiclePhysics(axisForward, axisSide, self.handbrake == true, dt)
-        if not self.loggedNoDriver then
-            self.loggedNoDriver = true
-            Logging.info("[OrchardAI] driving without a driver in the cab (vehicle physics)")
-        end
     end
 end
 
@@ -1786,7 +1730,6 @@ for _, className in ipairs({ "Vehicle", "Drivable", "AIJobVehicle", "AIVehicle",
             if aiControlsVehicle(vehicle) then return true end
             return superFunc(vehicle, ...)
         end)
-        Logging.info("[OrchardAI] %s.getIsAIActive hooked", className)
     end
 end
 
@@ -1880,7 +1823,6 @@ local function hookHelperKey(class, className, name)
     end)
     class[name] = wrapped
     OrchardAI.allowedActionCallbacks[wrapped] = true
-    Logging.info("[OrchardAI] helper key hooked: %s.%s", className, name)
 end
 
 -- hook every action handler that toggles / starts the helper (names differ between game versions)
@@ -1899,10 +1841,6 @@ for _, className in ipairs({ "AIJobVehicle", "AIVehicle", "AIFieldWorker", "AIDr
                     hookedCount = hookedCount + 1
                 end
             end
-        end
-        if #names > 0 then
-            table.sort(names)
-            Logging.info("[OrchardAI] %s action handlers: %s", className, table.concat(names, ", "))
         end
     end
 end

@@ -4,21 +4,14 @@
         <text name="input_ORCHARD_AI" text="Plantagen KI Start / Stopp"/>
         <text name="oa_needVehicle" text="Steige zuerst in deine Plantagenmaschine"/>
         <text name="oa_noRows" text="Keine Wein-, Oliven- oder Kaffeereihen in der Nähe gefunden"/>
-        <text name="oa_started" text="Plantagen KI gestartet: %d Reihen"/>
-        <text name="oa_stopped" text="Plantagen KI gestoppt"/>
-        <text name="oa_done" text="Plantagen KI: alle Reihen fertig"/>
-        <text name="oa_full" text="Plantagen KI: Tank voll, wartet auf Entladung"/>
-        <text name="oa_unloadDone" text="Plantagen KI: Entladung beendet, fahre weiter"/>
-        <text name="oa_row" text="Plantagen KI: Reihe %d von %d"/>
-        <text name="oa_obstacle" text="Plantagen KI: %s im Weg, warte"/>
-        <text name="oa_blocked" text="Plantagen KI: blockiert, angehalten"/>
-        <text name="oa_stuck" text="Plantagen KI: festgefahren, setzt zurück"/>
-        <text name="oa_skip" text="Plantagen KI: kein Durchkommen, fährt drum herum"/>
-        <text name="oa_newRoute" text="Plantagen KI: Weg blockiert, versucht andere Route (%d von %d)"/>
-        <text name="oa_travel" text="Plantagen KI: fährt zur Plantage (%d m) und beginnt dann mit der Arbeit"/>
+        <text name="oa_started" text="KI-Helfer %s wurde gestartet"/>
+        <text name="oa_stopped" text="KI-Helfer %s wurde manuell gestoppt"/>
+        <text name="oa_done" text="KI-Helfer %s ist fertig: alle Reihen abgeerntet"/>
+        <text name="oa_blocked" text="KI-Helfer %s ist blockiert und wurde angehalten"/>
         <text name="oa_travelFail" text="Plantagen KI: der Helfer konnte nicht zur Plantage fahren"/>
         <text name="oa_noPlantation" text="Plantagen KI: du hast keine Wein-, Oliven- oder Kaffeeplantage"/>
         <text name="oa_wrongCrop" text="Plantagen KI: keine passende Plantage für diese Maschine in der Nähe (sie erntet: %s)"/>
-        <text name="oa_fruitScan" text="Plantagen-KI Fruchtscan: %s (%s), %d/%d Proben &gt;10, max. %.1f; %d/%d Reihen gekürzt"/>
+        <text name="oa_nearlyFull" text="KI-Helfer %s: Tank zu 80 %% gefüllt"/>
+        <text name="oa_full" text="KI-Helfer %s: Tank voll, wartet auf Entladung"/>
     </texts>
 </l10n>
