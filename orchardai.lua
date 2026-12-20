@@ -362,6 +362,108 @@ local function trimRowsToFruit(rows, fruitTypeIndex, spacing)
     return trimmedCount, true, sampleCountTotal, positiveSamples, maxFruitValue
 end
 
+-- The detected lines are either exactly on a planted row or exactly between two rows, but not every
+-- part of the plantation has lines between the rows, and the fruit density cannot tell them apart
+-- (harvested rows have none, and bushes reach over to the lines between the rows). So the planted rows
+-- are found with a grid: it starts at the line the machine stands on, has the row spacing as step
+-- and is fitted through the lines near it. The line closest to each grid position is a planted row.
+local function keepPlantedRows(rows, fruitTypeIndex, spacing, machineOffset)
+    if #rows < 3 or spacing == nil or spacing < 0.5 then return rows, false end
+
+    local scores = {}
+    local densityAvailable = fruitTypeIndex ~= nil and FSDensityMapUtil ~= nil and FSDensityMapUtil.getFruitArea ~= nil
+    for i, row in ipairs(rows) do
+        local sum, count = 0, 0
+        local rowLength = len2(row.bx - row.ax, row.bz - row.az)
+        if densityAvailable and rowLength > 1 then
+            for distance = 1, rowLength - 1, 2 do
+                local c1x, c1z, c2x, c2z, c3x, c3z = fruitSampleArea(row, distance, 0.5)
+                local value = FSDensityMapUtil.getFruitArea(fruitTypeIndex, c1x, c1z, c2x, c2z, c3x, c3z, true, true)
+                if type(value) == "number" then sum, count = sum + value, count + 1 end
+            end
+        end
+        scores[i] = count > 0 and sum / count or 0
+    end
+
+    local anchor, anchorDistance = 1, math.huge
+    for i, row in ipairs(rows) do
+        local d = math.abs(row.off - machineOffset)
+        if d < anchorDistance then anchor, anchorDistance = i, d end
+    end
+
+    -- Lines come from the vine areas in the map data, which can reach past the plants. Lines outside the
+    -- outermost line with any fruit are not rows; the machine's own line always stays.
+    local first, last = anchor, anchor
+    for i = 1, #rows do
+        if scores[i] > 0 then first, last = math.min(first, i), math.max(last, i) end
+    end
+    if first > 1 or last < #rows then
+        local innerRows, innerScores = {}, {}
+        for i, row in ipairs(rows) do
+            if i >= first and i <= last then
+                table.insert(innerRows, row)
+                table.insert(innerScores, scores[i])
+            end
+        end
+        Logging.info("[OrchardAI] %d of %d lines lie outside the area with fruit and are ignored", #rows - #innerRows, #rows)
+        anchor = anchor - first + 1
+        rows, scores = innerRows, innerScores
+        if #rows < 3 then return rows, false end
+    end
+
+    -- Fit a grid (row spacing and position) through the lines that sit near it, starting from the
+    -- line the machine stands on. Fitting over the whole plantation averages out the noise of the
+    -- single lines; chaining from line to line would carry that noise on.
+    local origin = rows[anchor].off
+    local missing = 0
+    for _ = 1, 5 do
+        local n, sumK, sumOff, sumKK, sumKOff = 0, 0, 0, 0, 0
+        for _, row in ipairs(rows) do
+            local k = math.floor((row.off - origin) / spacing + 0.5)
+            if math.abs(row.off - (origin + k * spacing)) <= spacing * 0.3 then
+                n, sumK, sumOff = n + 1, sumK + k, sumOff + row.off
+                sumKK, sumKOff = sumKK + k * k, sumKOff + k * row.off
+            end
+        end
+        local denominator = n * sumKK - sumK * sumK
+        if n < 3 or denominator == 0 then break end
+        spacing = (n * sumKOff - sumK * sumOff) / denominator
+        origin = (sumOff - spacing * sumK) / n
+    end
+
+    -- per grid position the line closest to it is the planted row
+    local planted, bestForSlot = {}, {}
+    for i, row in ipairs(rows) do
+        local k = math.floor((row.off - origin) / spacing + 0.5)
+        local d = math.abs(row.off - (origin + k * spacing))
+        if d <= spacing * 0.25 and (bestForSlot[k] == nil or d < bestForSlot[k].d) then
+            bestForSlot[k] = { i = i, d = d }
+        end
+    end
+    local firstSlot, lastSlot = math.huge, -math.huge
+    for k, best in pairs(bestForSlot) do
+        planted[best.i] = true
+        firstSlot, lastSlot = math.min(firstSlot, k), math.max(lastSlot, k)
+    end
+    if firstSlot > lastSlot then
+        Logging.warning("[OrchardAI] no line fits the row grid, keeping all lines")
+        return rows, false
+    end
+    for k = firstSlot, lastSlot do
+        if bestForSlot[k] == nil then missing = missing + 1 end
+    end
+
+    local result, description = {}, {}
+    for i, row in ipairs(rows) do
+        row.score, row.planted = scores[i], planted[i] == true
+        if row.planted then table.insert(result, row) end
+        table.insert(description, string.format("%.2f:%.0f%s", row.off, scores[i], row.planted and "*" or ""))
+    end
+    Logging.info("[OrchardAI] row classification: grid through the line at %.2f, spacing %.2f m, %d planted rows of %d lines, %d grid positions without a line (offset:density, * = planted): %s",
+        rows[anchor].off, spacing, #result, #rows, missing, table.concat(description, " "))
+    return result, true
+end
+
 -- returns list of rows { ax, az, bx, bz } (centre lines) or nil
 function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
     local system = g_currentMission.vineSystem
@@ -442,9 +544,12 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
         n1, d1, n2, d2, useSecond and 2 or 1, how)
 
     -- merge segments that lie on the same line into one row
+    -- sorted by offset so the result does not depend on the order the game hands out the segments
+    for _, sg in ipairs(segments) do sg.off = sg.cx * px + sg.cz * pz end
+    table.sort(segments, function(a, b) return a.off < b.off end)
     local rows = {}
     for _, sg in ipairs(segments) do
-        local off = sg.cx * px + sg.cz * pz
+        local off = sg.off
         local corners = {
             { sg.sx, sg.sz }, { sg.wx, sg.wz }, { sg.hx, sg.hz },
             { sg.wx + sg.hx - sg.sx, sg.wz + sg.hz - sg.sz },
@@ -520,15 +625,17 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
         table.insert(offsets, ((row.ax + row.bx) * 0.5) * px + ((row.az + row.bz) * 0.5) * pz)
     end
     table.sort(offsets)
+    -- The detected lines alternate between planted rows and the gaps between them. A planted row
+    -- is not necessarily halfway between its two gap lines, so a single gap says little about the
+    -- row spacing: measure from every second line instead (planted row to planted row).
     local rowGaps = {}
-    for i = 2, #offsets do
-        local gap = offsets[i] - offsets[i - 1]
-        if gap > 1 then table.insert(rowGaps, gap) end
+    for i = 3, #offsets do
+        local gap = offsets[i] - offsets[i - 2]
+        if gap > 2 then table.insert(rowGaps, gap) end
     end
     table.sort(rowGaps)
-    -- The detected lines alternate between planted rows and the gaps between them.
     local medianGap = rowGaps[math.max(1, math.floor(#rowGaps / 2 + 0.5))]
-    self.spacing = medianGap ~= nil and medianGap * 2 or self.DEFAULT_SPACING
+    self.spacing = medianGap ~= nil and medianGap or self.DEFAULT_SPACING
 
     if fruitTypeIndex == nil then
         fruitTypeIndex, cropName = findFruitTypeFromDensity(out, self.spacing)
@@ -545,6 +652,15 @@ function OrchardAI:rowsFromVineSystem(vehicle, atX, atZ)
     elseif refinedRows < #out then
         Logging.warning("[OrchardAI] fruit density refined %d of %d row endpoints; remaining rows keep farmland-clipped endpoints",
             refinedRows, #out)
+    end
+    local classified
+    out, classified = keepPlantedRows(out, fruitTypeIndex, self.spacing, vx * px + vz * pz)
+    if classified then
+        local plantedGaps = {}
+        for i = 2, #out do table.insert(plantedGaps, out[i].off - out[i - 1].off) end
+        table.sort(plantedGaps)
+        self.spacing = plantedGaps[math.max(1, math.floor(#plantedGaps / 2 + 0.5))] or self.spacing
+        Logging.info("[OrchardAI] %d planted rows, spacing %.2f m", #out, self.spacing)
     end
     Logging.info("[OrchardAI] fruit-density scan for %s (index %s): %d/%d samples above 10, maximum %.2f; refined %d/%d rows",
         tostring(cropName), tostring(fruitTypeIndex), positiveSamples, sampleCount, maxFruitValue, refinedRows, #out)
@@ -697,23 +813,49 @@ local function rowOrder(rows, first, spacing)
     local targetSpacing = spacing * 2
     local tolerance = spacing * 0.35
 
-    for pass = 1, n do
-        local targetOffset = firstOffset + dir * targetSpacing * pass
+    -- Each row is found relative to the row picked before it, not relative to the first row.
+    -- Otherwise a small error in the spacing adds up until a line between two rows is closer to the target.
+    local currentOffset = firstOffset
+    for _ = 1, n do
+        local targetOffset = currentOffset + dir * targetSpacing
         local best, bestDistance = nil, math.huge
         for i = 1, n do
             local rowOffset = offset(i)
-            if not used[i] and (rowOffset - firstOffset) * dir > 0 then
+            if not used[i] and (rowOffset - currentOffset) * dir > 0 then
                 local distance = math.abs(rowOffset - targetOffset)
                 if distance < bestDistance then
                     best, bestDistance = i, distance
                 end
             end
         end
-        if best ~= nil and bestDistance <= tolerance then
+        if best == nil then break end
+        if bestDistance > tolerance then
+            Logging.warning("[OrchardAI] no line within %.2f m of offset %.2f (nearest %.2f m off), row skipped",
+                tolerance, targetOffset, bestDistance)
+            currentOffset = targetOffset
+        else
             table.insert(order, best)
             used[best] = true
+            currentOffset = offset(best)
         end
     end
+    -- Rows are worked outwards from the machine, so the first row without anything left to harvest
+    -- means the rest has been harvested already. The scan found no fruit on it at all.
+    for k = 2, #order do
+        local score = rows[order[k]].score
+        if score ~= nil and score <= 0 then
+            Logging.info("[OrchardAI] row %d of %d (offset %.2f) has nothing to harvest, stopping the route after row %d",
+                k, #order, offset(order[k]), k - 1)
+            for j = #order, k, -1 do table.remove(order, j) end
+            break
+        end
+    end
+    Logging.info("[OrchardAI] row offsets: first %.2f, spacing %.2f, picked %s",
+        firstOffset, spacing, table.concat((function()
+            local t = {}
+            for _, i in ipairs(order) do t[#t + 1] = string.format("%.2f", offset(i)) end
+            return t
+        end)(), " "))
 
     return order
 end
@@ -1027,6 +1169,7 @@ function OrchardAI:stop(textKey)
     self.lastUnloadFillLevel, self.unloadIdleTimer = nil, 0
     self.vehicle = nil
     self.path = nil
+    self.plan = nil
     self:refreshVehicleActionEvents(v)
     notify(g_i18n:getText(textKey or "oa_stopped"))
 end
@@ -1203,7 +1346,7 @@ function OrchardAI:update(dt)
     local v = self.vehicle
     if v == nil or self.path == nil then return end
     if v.rootNode == nil or not entityExists(v.rootNode) then
-        self.vehicle, self.path = nil, nil
+        self.vehicle, self.path, self.plan = nil, nil, nil
         return
     end
 
@@ -1552,19 +1695,6 @@ function OrchardAI:draw()
             local r, g = 1, 0.6
             if a.work then r, g = 0.2, 1 end
             drawDebugLine(a.x, ay, a.z, r, g, 0.1, b.x, by, b.z, r, g, 0.1)
-        end
-    end
-    if self.plan ~= nil and self.plan.rows ~= nil then
-        local function drawEndpointMarker(x, z)
-            local y = getTerrainHeightAtWorldPos(g_terrainNode, x, 0, z) + 0.65
-            local size = 0.45
-            drawDebugLine(x - size, y, z, 0, 0.2, 1, x + size, y, z, 0, 0.2, 1)
-            drawDebugLine(x, y, z - size, 0, 0.2, 1, x, y, z + size, 0, 0.2, 1)
-        end
-        for _, rowIndex in ipairs(self.plan.order) do
-            local row = self.plan.rows[rowIndex]
-            drawEndpointMarker(row.ax, row.az)
-            drawEndpointMarker(row.bx, row.bz)
         end
     end
 end
