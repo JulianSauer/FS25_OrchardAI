@@ -1,0 +1,52 @@
+name: Build mod
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect mod files
+        run: |
+          mkdir -p build
+          cp ./*.lua ./*.dds ./*.xml build/
+          cp -r l10n build/
+
+      - name: Set version to the commit hash
+        run: |
+          VERSION="${GITHUB_SHA::8}"
+          sed -i "s|<version>[^<]*</version>|<version>${VERSION}</version>|" build/modDesc.xml
+          grep '<version>' build/modDesc.xml
+
+      - name: Create zip
+        run: |
+          cd build
+          zip -r ../FS_OrchardAI.zip .
+
+      - name: Upload the zip as it is (no second zip around it)
+        uses: actions/upload-artifact@v7
+        with:
+          path: FS_OrchardAI.zip
+          archive: false
+
+      # Nothing is committed here, and releases created with the default token do not start new workflow runs,
+      # so this cannot trigger itself. Older releases are kept.
+      - name: Publish a release for pushes to main
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${GITHUB_SHA::8}"
+          gh release create "$TAG" FS_OrchardAI.zip --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Build ${GITHUB_SHA::8}" \
+            --notes "Automatic build of commit ${GITHUB_SHA::8}." \
+            || gh release upload "$TAG" FS_OrchardAI.zip --repo "$GITHUB_REPOSITORY" --clobber
